@@ -52,7 +52,7 @@
 		"*.{json,jsonc,md}": "oxfmt --write"
 	},
 	"engines": {
-		"node": ">=22.19.0"
+		"node": ">=22"
 	},
 	"packageManager": "pnpm@12.23.0"
 }
