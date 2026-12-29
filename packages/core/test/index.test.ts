@@ -340,6 +340,50 @@ describe("createVersionChecker", () => {
 		expect(statuses.filter((status) => status === "update-available")).toHaveLength(1);
 	});
 
+	test("a check superseded from inside compare does not settle over the newer check", async () => {
+		let resolveNewer!: (value: string) => void;
+		const newerFetch = new Promise<string>((resolve) => {
+			resolveNewer = resolve;
+		});
+		let fetches = 0;
+		let newer: Promise<unknown> | undefined;
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			fetcher: () => {
+				fetches += 1;
+				return fetches === 1 ? Promise.resolve("2") : newerFetch;
+			},
+			compare: ({ latestVersion }) => {
+				newer ??= checker.check();
+				return latestVersion !== "1";
+			},
+		});
+
+		await checker.check();
+		expect(checker.getState()).toMatchObject({ status: "checking", updateAvailable: false });
+
+		resolveNewer("3");
+		await newer;
+		expect(checker.getState()).toMatchObject({ status: "update-available", latestVersion: "3" });
+	});
+
+	test("a check stopped from inside compare does not settle after stop()", async () => {
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			fetcher: async () => "2",
+			compare: () => {
+				checker.stop();
+				return true;
+			},
+		});
+		const statuses: string[] = [];
+		checker.subscribe((state) => statuses.push(state.status));
+
+		await checker.check();
+
+		expect(statuses).toEqual(["checking", "idle"]);
+	});
+
 	test("stop() aborts an in-flight check and ignores its late result", async () => {
 		let resolveFetch!: (value: string) => void;
 		let signal: AbortSignal | undefined;
