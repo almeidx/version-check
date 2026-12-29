@@ -51,6 +51,28 @@ describe("getNextBuildId", () => {
 		await expect(getNextBuildId({ cwd: tmp })).resolves.toBe("first");
 	});
 
+	test("picks up and caches the build id once a missing file appears", async () => {
+		const tmp = await makeTmpdir();
+		await mkdir(join(tmp, ".next"));
+
+		await expect(getNextBuildId({ cwd: tmp })).resolves.toBe("dev");
+
+		await writeFile(join(tmp, ".next", "BUILD_ID"), "first");
+
+		await expect(getNextBuildId({ cwd: tmp })).resolves.toBe("first");
+
+		await writeFile(join(tmp, ".next", "BUILD_ID"), "second");
+
+		await expect(getNextBuildId({ cwd: tmp })).resolves.toBe("first");
+	});
+
+	test("uses each call's own fallback while the file is missing", async () => {
+		const tmp = await makeTmpdir();
+
+		await expect(getNextBuildId({ cwd: tmp, fallback: "one" })).resolves.toBe("one");
+		await expect(getNextBuildId({ cwd: tmp, fallback: "two" })).resolves.toBe("two");
+	});
+
 	test("re-reads when cache is false", async () => {
 		const tmp = await makeTmpdir();
 		await mkdir(join(tmp, ".next"));
