@@ -125,27 +125,49 @@ jobs:
           test -f "$TARBALL_DIR/almeidx-version-check-vite-${VERSION}.tgz"
           echo "TARBALL_DIR=$TARBALL_DIR" >> "$GITHUB_ENV"
 
-      - name: Publish to npm
-        env:
-          NPM_TAG: ${{ needs.version.outputs.npm_tag }}
-          VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          npm publish "$TARBALL_DIR/almeidx-version-check-${VERSION}.tgz" --access public --tag "$NPM_TAG"
-          npm publish "$TARBALL_DIR/almeidx-version-check-react-${VERSION}.tgz" --access public --tag "$NPM_TAG"
-          npm publish "$TARBALL_DIR/almeidx-version-check-vue-${VERSION}.tgz" --access public --tag "$NPM_TAG"
-          npm publish "$TARBALL_DIR/almeidx-version-check-next-${VERSION}.tgz" --access public --tag "$NPM_TAG"
-          npm publish "$TARBALL_DIR/almeidx-version-check-vite-${VERSION}.tgz" --access public --tag "$NPM_TAG"
-
       - name: Configure Git
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Create tag
+      # Runs before the first publish: npm versions are immutable, so every package of a version must
+      # come from the tagged commit, including the ones a rerun publishes.
+      - name: Create or verify tag
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
         run: |
-          TAG="${{ needs.version.outputs.tag }}"
-          git tag -a "$TAG" -m "Release $TAG"
-          git push origin "$TAG"
+          HEAD_COMMIT=$(git rev-parse HEAD)
+
+          if TAG_COMMIT=$(git rev-parse --verify --quiet "refs/tags/$TAG^{commit}"); then
+            if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+              echo "::error::Tag $TAG points at $TAG_COMMIT, but this run is releasing $HEAD_COMMIT. Rerun the workflow run that created the tag, or release a new version."
+              exit 1
+            fi
+            echo "Tag $TAG already points at $HEAD_COMMIT, skipping"
+          else
+            git tag -a "$TAG" -m "Release $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
+
+      - name: Publish to npm
+        env:
+          NPM_TAG: ${{ needs.version.outputs.npm_tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # Dependencies come before their dependents.
+          for name in version-check version-check-react version-check-vue version-check-next version-check-vite; do
+            SPEC="@almeidx/$name@$VERSION"
+
+            if VIEW_OUTPUT=$(npm view "$SPEC" version 2>&1); then
+              echo "$SPEC is already on npm, skipping"
+            elif [[ "$VIEW_OUTPUT" == *"code E404"* ]]; then
+              npm publish "$TARBALL_DIR/almeidx-$name-$VERSION.tgz" --access public --tag "$NPM_TAG"
+            else
+              echo "$VIEW_OUTPUT"
+              echo "::error::Could not check whether $SPEC is on npm"
+              exit 1
+            fi
+          done
 
       - name: Create Release
         uses: softprops/action-gh-release@v3
