@@ -78,7 +78,6 @@ export function versionCheck(options: VersionCheckViteOptions = {}): Plugin {
 	const defineName = resolveDefineName(options.define);
 	const versionPath = `/${fileName}`;
 	let buildIdPromise: Promise<string> | undefined;
-	let buildId: string | undefined;
 
 	function resolveBuildIdOnce(root: string): Promise<string> {
 		buildIdPromise ??= (async () =>
@@ -87,14 +86,6 @@ export function versionCheck(options: VersionCheckViteOptions = {}): Plugin {
 			}))();
 
 		return buildIdPromise;
-	}
-
-	function getBuildId(): string {
-		if (buildId === undefined) {
-			throw new Error("[version-check] build id was requested before Vite config was resolved.");
-		}
-
-		return buildId;
 	}
 
 	return {
@@ -115,9 +106,11 @@ export function versionCheck(options: VersionCheckViteOptions = {}): Plugin {
 			};
 		},
 		async configResolved(config) {
-			buildId = await resolveBuildIdOnce(config.root);
+			// A failing resolver must stop Vite at startup, before any other hook needs the id.
+			await resolveBuildIdOnce(config.root);
 		},
-		configureServer(server) {
+		async configureServer(server) {
+			const buildId = await resolveBuildIdOnce(server.config.root);
 			server.middlewares.use((request, response, next) => {
 				if (request.method !== "GET" && request.method !== "HEAD") {
 					next();
@@ -133,27 +126,27 @@ export function versionCheck(options: VersionCheckViteOptions = {}): Plugin {
 				response.statusCode = 200;
 				response.setHeader("Content-Type", "application/json; charset=utf-8");
 				response.setHeader("Cache-Control", versionCacheControl);
-				response.end(request.method === "HEAD" ? undefined : createVersionFileContent(getBuildId()));
+				response.end(request.method === "HEAD" ? undefined : createVersionFileContent(buildId));
 			});
 		},
 		resolveId(id) {
 			return id === virtualModuleId ? resolvedVirtualModuleId : undefined;
 		},
-		load(id) {
+		async load(id) {
 			if (id !== resolvedVirtualModuleId) return undefined;
 
 			return [
-				`const buildId = ${JSON.stringify(getBuildId())};`,
+				`const buildId = ${JSON.stringify(await resolveBuildIdOnce(this.environment.config.root))};`,
 				"export { buildId };",
 				"export default buildId;",
 				"",
 			].join("\n");
 		},
-		generateBundle() {
+		async generateBundle() {
 			this.emitFile({
 				type: "asset",
 				fileName,
-				source: createVersionFileContent(getBuildId()),
+				source: createVersionFileContent(await resolveBuildIdOnce(this.environment.config.root)),
 			});
 		},
 	};

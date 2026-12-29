@@ -119,6 +119,15 @@ describe("versionCheck", () => {
 		expect(result.exported).toBe("custom-resolved|custom-resolved");
 	});
 
+	test.each([false, true])("fails build and dev startup with the resolver's own error (define: %s)", async (define) => {
+		const root = await createTemporaryDirectory();
+		const error = new Error("resolver failed");
+		const plugin = () => versionCheck({ define, resolveBuildId: () => Promise.reject(error) });
+
+		await expect(buildProject(root, plugin(), virtualModuleEntry)).rejects.toBe(error);
+		await expect(createServer({ root, logLevel: "silent", plugins: [plugin()] })).rejects.toBe(error);
+	});
+
 	test("emits the same build id exposed by the virtual module and define constant", async () => {
 		const root = await createTemporaryDirectory();
 
