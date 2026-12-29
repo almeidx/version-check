@@ -8,7 +8,7 @@ import {
 	type VersionCheckState,
 	type VersionPayload,
 } from "@almeidx/version-check";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useInsertionEffect, useMemo, useSyncExternalStore } from "react";
 
 /** Options for {@link useVersionCheck}: {@link VersionCheckOptions} without `autoStart` (the hook owns the lifecycle). */
 export type UseVersionCheckOptions<TLatest extends VersionPayload = VersionPayload> = Omit<
@@ -92,8 +92,9 @@ export function useVersionCheck<TLatest extends VersionPayload = VersionPayload>
 		],
 	);
 
-	// Declared before the start effect so the first check already uses this render's options.
-	useEffect(() => {
+	// Insertion effects run before every layout-effect setup, ref attach and passive effect in the tree, so a check()
+	// from any of those, even in a child, uses this render's options.
+	useInsertionEffect(() => {
 		checker.setOptions({ compare, fetch, fetcher, now, requestInit });
 	});
 
