@@ -514,6 +514,24 @@ describe("createVersionChecker", () => {
 		expect(checker.getState()).toMatchObject({ status: "update-available", latestVersion: "2" });
 	});
 
+	test("a check started by an abort listener during check() replaces the outer one", async () => {
+		const signals: AbortSignal[] = [];
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			fetcher: async ({ signal }) => {
+				signals.push(signal);
+				if (signals.length === 1) signal.addEventListener("abort", () => void checker.check());
+				return "2";
+			},
+		});
+
+		const first = checker.check();
+		await Promise.all([first, checker.check()]);
+
+		// In fetch order: the first check, the abort listener's check, the outer check.
+		expect(signals.map((signal) => signal.aborted)).toEqual([true, false, true]);
+	});
+
 	test("throttles lifecycle checks by default", async () => {
 		const fakeWindow = new FakeWindow();
 		let clock = 0;
