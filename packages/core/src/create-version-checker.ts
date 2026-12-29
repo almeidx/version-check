@@ -24,10 +24,7 @@ export const defaultLifecycleMinIntervalMs = 60 * 1000;
  */
 export type VersionCheckStatus = "idle" | "checking" | "current" | "update-available" | "error";
 
-/**
- * An immutable snapshot of a {@link VersionChecker}, delivered to {@link VersionCheckListener}s.
- */
-export interface VersionCheckState<TLatest extends VersionPayload = VersionPayload> {
+interface VersionCheckStateFields {
 	/**
 	 * Current lifecycle status.
 	 */
@@ -39,7 +36,7 @@ export interface VersionCheckState<TLatest extends VersionPayload = VersionPaylo
 	/**
 	 * The most recent version returned by the fetcher, once a check has succeeded.
 	 */
-	readonly latestVersion?: TLatest | undefined;
+	readonly latestVersion?: VersionPayload | undefined;
 	/**
 	 * Whether {@link latestVersion} is considered an update over {@link currentVersion}.
 	 */
@@ -53,6 +50,53 @@ export interface VersionCheckState<TLatest extends VersionPayload = VersionPaylo
 	 */
 	readonly lastCheckedAt?: number | undefined;
 }
+
+/** No check has succeeded yet. */
+interface WithoutLatestVersion extends VersionCheckStateFields {
+	readonly latestVersion?: undefined;
+	readonly updateAvailable: false;
+}
+
+/** The result of the most recent successful check. */
+interface WithLatestVersion<
+	TLatest extends VersionPayload,
+	TUpdateAvailable extends boolean,
+> extends VersionCheckStateFields {
+	readonly latestVersion: TLatest;
+	readonly updateAvailable: TUpdateAvailable;
+	readonly lastCheckedAt: number;
+}
+
+type LastResult<TLatest extends VersionPayload> =
+	| WithoutLatestVersion
+	| WithLatestVersion<TLatest, false>
+	| WithLatestVersion<TLatest, true>;
+
+type CheckingState<TLatest extends VersionPayload> = LastResult<TLatest> & {
+	readonly status: "checking";
+	readonly error?: undefined;
+};
+
+type SettledState<TLatest extends VersionPayload> =
+	| (WithoutLatestVersion & { readonly status: "idle"; readonly error?: undefined })
+	| (WithLatestVersion<TLatest, false> & { readonly status: "current"; readonly error?: undefined })
+	| (WithLatestVersion<TLatest, true> & { readonly status: "update-available"; readonly error?: undefined })
+	| (LastResult<TLatest> & { readonly status: "error"; readonly error: unknown; readonly lastCheckedAt: number });
+
+/**
+ * An immutable snapshot of a {@link VersionChecker}, delivered to {@link VersionCheckListener}s.
+ *
+ * Discriminated by `status`. While `"checking"` or after an `"error"`, `latestVersion` and
+ * `updateAvailable` still describe the last successful check, if there was one.
+ */
+export type VersionCheckState<TLatest extends VersionPayload = VersionPayload> =
+	| CheckingState<TLatest>
+	| SettledState<TLatest>;
+
+/** Pairs the state with the in-flight check's controller, which exists only while checking. */
+type CheckPhase<TLatest extends VersionPayload> =
+	| { readonly state: CheckingState<TLatest>; readonly controller: AbortController }
+	| { readonly state: SettledState<TLatest>; readonly controller?: undefined };
 
 /**
  * Subscriber notified with a fresh {@link VersionCheckState} whenever it changes.
@@ -241,88 +285,74 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 
 	let timer: ReturnType<typeof setInterval> | undefined;
 	let running = false;
-	let abortController: AbortController | undefined;
 	let lastCheckStartedAt: number | undefined;
-	let state: VersionCheckState<TLatest> = {
-		status: "idle",
-		currentVersion: options.currentVersion,
-		updateAvailable: false,
+	let phase: CheckPhase<TLatest> = {
+		state: { status: "idle", currentVersion: options.currentVersion, updateAvailable: false },
 	};
 
 	function now(): number {
 		return (liveOptions.now ?? Date.now)();
 	}
 
-	function emit(nextState: VersionCheckState<TLatest>): void {
-		state = nextState;
+	function emit(nextPhase: CheckPhase<TLatest>, replaced?: AbortController): void {
+		phase = nextPhase;
+		// Abort listeners may call back into the checker, so they must already see the new phase.
+		replaced?.abort();
 
 		for (const listener of listeners) {
 			// Runs inside check()'s try: a throwing subscriber must neither stop delivery nor fail the check.
 			try {
-				listener(state);
+				listener(phase.state);
 			} catch (error) {
 				reportListenerError(error);
 			}
 		}
 	}
 
-	function setState(patch: Partial<VersionCheckState<TLatest>>): void {
-		emit({ ...state, ...patch });
-	}
-
-	function settledStatus(): VersionCheckStatus {
-		if (state.latestVersion === undefined) return "idle";
-		return state.updateAvailable ? "update-available" : "current";
-	}
-
 	async function check(): Promise<VersionCheckState<TLatest>> {
-		abortController?.abort();
-
-		const ownController = new AbortController();
-		abortController = ownController;
+		const controller = new AbortController();
 		lastCheckStartedAt = now();
-		setState({ status: "checking", error: undefined });
+		emit({ state: { ...phase.state, status: "checking", error: undefined }, controller }, phase.controller);
 
 		try {
 			const { fetch, fetcher = fetchJsonVersion<TLatest>, requestInit } = liveOptions;
 			const latestVersion = await fetcher({
 				endpoint,
-				signal: ownController.signal,
+				signal: controller.signal,
 				requestInit,
 				fetch,
 			});
 
-			if (ownController.signal.aborted) return state;
+			if (phase.controller !== controller) return phase.state;
 
 			const updateAvailable = isUpdateAvailable(options.currentVersion, latestVersion, liveOptions.compare);
 
-			setState({
-				status: updateAvailable ? "update-available" : "current",
-				latestVersion,
-				updateAvailable,
-				error: undefined,
-				lastCheckedAt: now(),
+			const lastCheckedAt = now();
+
+			// A custom compare or now may have called check() or stop().
+			if (phase.controller !== controller) return phase.state;
+
+			const checked = { ...phase.state, latestVersion, error: undefined, lastCheckedAt };
+			emit({
+				state: updateAvailable
+					? { ...checked, status: "update-available", updateAvailable }
+					: { ...checked, status: "current", updateAvailable },
 			});
 		} catch (error) {
-			if (ownController.signal.aborted) return state;
+			if (phase.controller !== controller) return phase.state;
 
-			setState({
-				status: "error",
-				error,
-				lastCheckedAt: now(),
-			});
-		} finally {
-			if (abortController === ownController) {
-				abortController = undefined;
-			}
+			const lastCheckedAt = now();
+			if (phase.controller !== controller) return phase.state;
+
+			emit({ state: { ...phase.state, status: "error", error, lastCheckedAt } });
 		}
 
-		return state;
+		return phase.state;
 	}
 
 	function checkFromLifecycle(): void {
 		// focus, online, and visibilitychange often fire together (e.g. resuming from sleep).
-		if (state.status === "checking") return;
+		if (phase.state.status === "checking") return;
 		if (lastCheckStartedAt !== undefined && now() - lastCheckStartedAt < minIntervalMs) return;
 
 		void check();
@@ -399,11 +429,8 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 		}
 		disposeBrowserListeners.clear();
 
-		abortController?.abort();
-		abortController = undefined;
-
-		if (state.status === "checking") {
-			setState({ status: settledStatus(), error: undefined });
+		if (phase.state.status === "checking") {
+			emit({ state: withoutCheck(phase.state) }, phase.controller);
 		}
 	}
 
@@ -419,7 +446,7 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 		stop,
 		check,
 		subscribe,
-		getState: () => state,
+		getState: () => phase.state,
 		isRunning: () => running,
 		setOptions(nextOptions) {
 			liveOptions = nextOptions;
@@ -431,6 +458,14 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 	}
 
 	return checker;
+}
+
+/** The state to return to when a check is stopped before it settles. */
+function withoutCheck<TLatest extends VersionPayload>(state: CheckingState<TLatest>): SettledState<TLatest>;
+// Not generic: TypeScript only narrows by `latestVersion` when its type is concrete.
+function withoutCheck(state: CheckingState<VersionPayload>): SettledState<VersionPayload> {
+	if (state.latestVersion === undefined) return { ...state, status: "idle" };
+	return state.updateAvailable ? { ...state, status: "update-available" } : { ...state, status: "current" };
 }
 
 function getGlobalWindow(): Window | undefined {
