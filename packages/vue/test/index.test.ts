@@ -71,7 +71,7 @@ describe("useVersionCheck (vue)", () => {
 		expect(state.value.status).toBe("idle");
 	});
 
-	test("reflects a manual check() after stop() in state", async () => {
+	test.each(["stop()", "scope disposal"])("reflects a manual check() after %s in state", async (trigger) => {
 		vi.stubGlobal("window", fakeBrowserWindow());
 		let latestVersion = "1";
 
@@ -82,7 +82,8 @@ describe("useVersionCheck (vue)", () => {
 		await flushMicrotasks();
 		expect(state.value.status).toBe("current");
 
-		stop();
+		if (trigger === "stop()") stop();
+		else scope.stop();
 		latestVersion = "2";
 		await check();
 
