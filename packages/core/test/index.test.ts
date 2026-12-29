@@ -452,6 +452,68 @@ describe("createVersionChecker", () => {
 		expect(checker.getState()).toMatchObject({ status: "update-available", latestVersion: "2", updateAvailable: true });
 	});
 
+	test("a stopped check whose fetch then rejects does not report an error", async () => {
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			fetcher: ({ signal }) =>
+				new Promise<string>((_resolve, reject) => {
+					signal.addEventListener("abort", () => reject(new Error("aborted")));
+				}),
+		});
+		const statuses: string[] = [];
+		checker.subscribe((state) => statuses.push(state.status));
+
+		const stopped = checker.check();
+		checker.stop();
+		await stopped;
+
+		expect(statuses).toEqual(["checking", "idle"]);
+	});
+
+	test("a failed check stopped from inside now does not report an error after stop()", async () => {
+		let clock = 0;
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			fetcher: async () => {
+				throw new Error("network down");
+			},
+			now: () => {
+				clock += 1;
+				// The first call stamps the start of the check, the second its failure.
+				if (clock === 2) checker.stop();
+				return clock;
+			},
+		});
+		const statuses: string[] = [];
+		checker.subscribe((state) => statuses.push(state.status));
+
+		await checker.check();
+
+		expect(statuses).toEqual(["checking", "idle"]);
+	});
+
+	test("a check started by an abort listener survives the stop() that aborted the previous one", async () => {
+		let newer: Promise<unknown> | undefined;
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			fetcher: async ({ signal }) => {
+				if (newer === undefined) {
+					signal.addEventListener("abort", () => {
+						newer = checker.check();
+					});
+				}
+				return "2";
+			},
+		});
+
+		const stopped = checker.check();
+		checker.stop();
+		await stopped;
+		await newer;
+
+		expect(checker.getState()).toMatchObject({ status: "update-available", latestVersion: "2" });
+	});
+
 	test("throttles lifecycle checks by default", async () => {
 		const fakeWindow = new FakeWindow();
 		let clock = 0;
