@@ -20,7 +20,10 @@ export type UseVersionCheckResult<TLatest extends VersionPayload = VersionPayloa
 	readonly state: DeepReadonly<Ref<VersionCheckState<TLatest>>>;
 	/** Trigger an out-of-band check immediately, e.g. from a "check for updates" button. */
 	readonly check: () => Promise<VersionCheckState<TLatest>>;
-	/** Stop polling and remove listeners. Called automatically when the surrounding effect scope is disposed. */
+	/**
+	 * Stop polling, remove listeners, and abort any in-flight check. Called automatically when the surrounding
+	 * effect scope is disposed. A later manual {@link UseVersionCheckResult.check | check} still updates `state`.
+	 */
 	readonly stop: () => void;
 };
 
@@ -45,14 +48,11 @@ export function useVersionCheck<TLatest extends VersionPayload = VersionPayload>
 		autoStart: false,
 	});
 	const state = shallowRef(checker.getState()) as Ref<VersionCheckState<TLatest>>;
-	const unsubscribe = checker.subscribe((nextState) => {
+	// Never unsubscribed: the ref and the checker share a lifetime, and a stopped checker still emits
+	// (settling an aborted check, manual `check()` calls).
+	checker.subscribe((nextState) => {
 		state.value = nextState;
 	});
-
-	function stop(): void {
-		unsubscribe();
-		checker.stop();
-	}
 
 	// Only poll in the browser. During SSR (Nuxt) `start()` would fire a fetch and an interval on the
 	// server that never gets cleaned up.
@@ -62,7 +62,7 @@ export function useVersionCheck<TLatest extends VersionPayload = VersionPayload>
 	}
 
 	if (getCurrentScope() !== undefined) {
-		onScopeDispose(stop);
+		onScopeDispose(() => checker.stop());
 	} else if (isBrowser) {
 		console.warn(
 			"[version-check] useVersionCheck() was called outside an active effect scope, so it will not be " +
@@ -73,6 +73,6 @@ export function useVersionCheck<TLatest extends VersionPayload = VersionPayload>
 	return {
 		state: readonly(state) as DeepReadonly<Ref<VersionCheckState<TLatest>>>,
 		check: () => checker.check(),
-		stop,
+		stop: () => checker.stop(),
 	};
 }

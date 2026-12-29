@@ -57,6 +57,38 @@ describe("useVersionCheck (vue)", () => {
 		expect(fetcher).toHaveBeenCalledTimes(1);
 	});
 
+	test.each(["stop()", "scope disposal"])("settles state when %s aborts an in-flight check", (trigger) => {
+		vi.stubGlobal("window", fakeBrowserWindow());
+		const fetcher = (): Promise<string> => new Promise(() => {});
+
+		const scope = effectScope();
+		const { state, stop } = scope.run(() => useVersionCheck({ currentVersion: "1", intervalMs: 0, fetcher }))!;
+		expect(state.value.status).toBe("checking");
+
+		if (trigger === "stop()") stop();
+		else scope.stop();
+
+		expect(state.value.status).toBe("idle");
+	});
+
+	test("reflects a manual check() after stop() in state", async () => {
+		vi.stubGlobal("window", fakeBrowserWindow());
+		let latestVersion = "1";
+
+		const scope = effectScope();
+		const { state, check, stop } = scope.run(() =>
+			useVersionCheck({ currentVersion: "1", intervalMs: 0, fetcher: async () => latestVersion }),
+		)!;
+		await flushMicrotasks();
+		expect(state.value.status).toBe("current");
+
+		stop();
+		latestVersion = "2";
+		await check();
+
+		expect(state.value).toMatchObject({ status: "update-available", latestVersion: "2", updateAvailable: true });
+	});
+
 	test("warns outside an effect scope and stops polling on stop()", async () => {
 		vi.useFakeTimers();
 		vi.stubGlobal("window", fakeBrowserWindow());
