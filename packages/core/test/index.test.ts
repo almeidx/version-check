@@ -799,6 +799,143 @@ describe("createVersionChecker", () => {
 		checker.stop();
 	});
 
+	test.each(["getWindow", "addEventListener"])("a start() that throws in %s leaves nothing behind", async (source) => {
+		vi.useFakeTimers();
+
+		const fakeWindow = new FakeWindow();
+		const error = new Error("denied");
+		let failing = true;
+		if (source === "addEventListener") {
+			// The document comes last, so the window listeners are already attached when this throws.
+			vi.spyOn(fakeWindow.document, "addEventListener").mockImplementationOnce(() => {
+				throw error;
+			});
+		}
+
+		let checks = 0;
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			intervalMs: 1000,
+			checkImmediately: false,
+			minIntervalMs: 0,
+			getWindow: () => {
+				if (source === "getWindow" && failing) throw error;
+				return fakeWindow as unknown as Window;
+			},
+			fetcher: async () => {
+				checks += 1;
+				return "1";
+			},
+		});
+
+		expect(() => checker.start()).toThrow(error);
+		expect.soft(checker.isRunning()).toBe(false);
+
+		fakeWindow.dispatch("focus");
+		await vi.advanceTimersByTimeAsync(1000);
+		expect.soft(checks).toBe(0);
+
+		failing = false;
+		checks = 0;
+		checker.start();
+		await vi.advanceTimersByTimeAsync(1000);
+		expect.soft(checker.isRunning()).toBe(true);
+		expect.soft(checks).toBe(1);
+
+		checker.stop();
+	});
+
+	test("a visibilitychange during start() leaves one timer and working listeners until stop()", () => {
+		vi.useFakeTimers();
+
+		const fakeWindow = new FakeWindow();
+		const addEventListener = fakeWindow.document.addEventListener.bind(fakeWindow.document);
+		vi.spyOn(fakeWindow.document, "addEventListener").mockImplementation((eventName, listener) => {
+			addEventListener(eventName, listener);
+			fakeWindow.document.dispatch(eventName);
+		});
+		let checks = 0;
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			intervalMs: 1000,
+			checkImmediately: false,
+			refetchOnVisibilityChange: false,
+			getWindow: () => fakeWindow as unknown as Window,
+			fetcher: async () => {
+				checks += 1;
+				return "1";
+			},
+		});
+
+		checker.start();
+		expect(vi.getTimerCount()).toBe(1);
+
+		fakeWindow.dispatch("focus");
+		expect(checks).toBe(1);
+
+		checker.stop();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test("stop() from inside getWindow leaves the checker stopped with nothing attached", async () => {
+		vi.useFakeTimers();
+
+		const fakeWindow = new FakeWindow();
+		let checks = 0;
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			intervalMs: 1000,
+			minIntervalMs: 0,
+			getWindow: () => {
+				checker.stop();
+				return fakeWindow as unknown as Window;
+			},
+			fetcher: async () => {
+				checks += 1;
+				return "1";
+			},
+		});
+
+		checker.start();
+		fakeWindow.dispatch("focus");
+		await vi.advanceTimersByTimeAsync(1000);
+
+		expect(checker.isRunning()).toBe(false);
+		expect(checks).toBe(0);
+	});
+
+	test("stop() then start() from inside getWindow keeps the listeners of the inner start()", async () => {
+		const fakeWindow = new FakeWindow();
+		let restarted = false;
+		let checks = 0;
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			intervalMs: 0,
+			checkImmediately: false,
+			minIntervalMs: 0,
+			getWindow: () => {
+				if (!restarted) {
+					restarted = true;
+					checker.stop();
+					checker.start();
+				}
+				return fakeWindow as unknown as Window;
+			},
+			fetcher: async () => {
+				checks += 1;
+				return "1";
+			},
+		});
+
+		checker.start();
+		fakeWindow.dispatch("focus");
+		await flushMicrotasks();
+		fakeWindow.dispatch("online");
+		expect(checks).toBe(2);
+
+		checker.stop();
+	});
+
 	test("checkImmediately defaults to true and checkImmediately: false skips the initial check", async () => {
 		let checks = 0;
 		const fetcher = async (): Promise<string> => {

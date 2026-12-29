@@ -98,6 +98,23 @@ type CheckPhase<TLatest extends VersionPayload> =
 	| { readonly state: CheckingState<TLatest>; readonly controller: AbortController }
 	| { readonly state: SettledState<TLatest>; readonly controller?: undefined };
 
+/** The polling lifecycle, with the timer and browser listeners held in each phase. */
+type PollingPhase =
+	| { readonly status: "stopped" }
+	/** `start()` is still attaching listeners and has not yet chosen between active and paused. */
+	| { readonly status: "starting"; readonly listenerRemovers: ListenerRemovers }
+	/** Running, and not waiting for a hidden document. */
+	| {
+			readonly status: "active";
+			/** `undefined` only when `intervalMs` disables interval polling. */
+			readonly timer: ReturnType<typeof setInterval> | undefined;
+			readonly listenerRemovers: ListenerRemovers;
+	  }
+	/** Running, but waiting for the hidden document to become visible. */
+	| { readonly status: "paused"; readonly listenerRemovers: ListenerRemovers };
+
+type ListenerRemovers = readonly (() => void)[];
+
 /**
  * Subscriber notified with a fresh {@link VersionCheckState} whenever it changes.
  */
@@ -280,11 +297,9 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 	const minIntervalMs = options.minIntervalMs ?? defaultLifecycleMinIntervalMs;
 	const pauseWhenHidden = options.pauseWhenHidden !== false;
 	const listeners = new Set<VersionCheckListener<TLatest>>();
-	const disposeBrowserListeners = new Set<() => void>();
 	let liveOptions: VersionCheckLiveOptions<TLatest> = options;
 
-	let timer: ReturnType<typeof setInterval> | undefined;
-	let running = false;
+	let polling: PollingPhase = { status: "stopped" };
 	let lastCheckStartedAt: number | undefined;
 	let phase: CheckPhase<TLatest> = {
 		state: { status: "idle", currentVersion: options.currentVersion, updateAvailable: false },
@@ -358,33 +373,26 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 		void check();
 	}
 
-	function startTimer(): void {
-		if (intervalMs > 0 && timer === undefined) {
-			timer = setInterval(() => {
-				void check();
-			}, intervalMs);
+	function activePolling(listenerRemovers: ListenerRemovers): PollingPhase {
+		const timer = intervalMs > 0 ? setInterval(() => void check(), intervalMs) : undefined;
+		return { status: "active", timer, listenerRemovers };
+	}
+
+	function addBrowserListeners(currentWindow: Window, listenerRemovers: (() => void)[]): void {
+		function addEventListener(target: EventTarget, eventName: string, listener: EventListener): void {
+			target.addEventListener(eventName, listener);
+			listenerRemovers.push(() => target.removeEventListener(eventName, listener));
 		}
-	}
 
-	function stopTimer(): void {
-		if (timer !== undefined) {
-			clearInterval(timer);
-			timer = undefined;
-		}
-	}
+		// A new function per start(), so that one start() cannot remove a listener attached by another.
+		const refetch = (): void => checkFromLifecycle();
 
-	function addEventListener(target: EventTarget, eventName: string, listener: EventListener): void {
-		target.addEventListener(eventName, listener);
-		disposeBrowserListeners.add(() => target.removeEventListener(eventName, listener));
-	}
-
-	function addBrowserListeners(currentWindow: Window): void {
 		if (options.refetchOnWindowFocus !== false) {
-			addEventListener(currentWindow, "focus", checkFromLifecycle);
+			addEventListener(currentWindow, "focus", refetch);
 		}
 
 		if (options.refetchOnReconnect !== false) {
-			addEventListener(currentWindow, "online", checkFromLifecycle);
+			addEventListener(currentWindow, "online", refetch);
 		}
 
 		const refetchOnVisible = options.refetchOnVisibilityChange !== false;
@@ -393,41 +401,55 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 		if ((refetchOnVisible || pauseWhenHidden) && currentDocument !== undefined) {
 			addEventListener(currentDocument, "visibilitychange", () => {
 				if (currentDocument.visibilityState === "hidden") {
-					if (pauseWhenHidden) stopTimer();
+					if (pauseWhenHidden && polling.status === "active") {
+						if (polling.timer !== undefined) clearInterval(polling.timer);
+						polling = { status: "paused", listenerRemovers: polling.listenerRemovers };
+					}
 					return;
 				}
 
-				if (pauseWhenHidden) startTimer();
+				if (polling.status === "paused") polling = activePolling(polling.listenerRemovers);
 				if (refetchOnVisible) checkFromLifecycle();
 			});
 		}
 	}
 
 	function start(): void {
-		if (running) return;
+		if (polling.status !== "stopped") return;
 
-		running = true;
-		const currentWindow = options.getWindow?.() ?? getGlobalWindow();
-		if (currentWindow !== undefined) addBrowserListeners(currentWindow);
+		const listenerRemovers: (() => void)[] = [];
+		polling = { status: "starting", listenerRemovers };
 
-		// A hidden tab defers the timer and the initial check until the visibilitychange listener runs.
-		if (!(pauseWhenHidden && currentWindow?.document?.visibilityState === "hidden")) {
-			startTimer();
+		try {
+			const currentWindow = options.getWindow?.() ?? getGlobalWindow();
+			if (currentWindow !== undefined) addBrowserListeners(currentWindow, listenerRemovers);
 
-			if (options.checkImmediately !== false) {
-				void check();
+			// A hidden tab defers the timer and the initial check until the visibilitychange listener runs.
+			const startPaused = pauseWhenHidden && currentWindow?.document?.visibilityState === "hidden";
+
+			// A custom window may have called stop(), and even start() again, from any call above.
+			if (polling.status !== "starting") {
+				for (const remove of listenerRemovers) remove();
+				return;
 			}
+
+			polling = startPaused ? { status: "paused", listenerRemovers } : activePolling(listenerRemovers);
+		} catch (error) {
+			if (polling.status === "starting") polling = { status: "stopped" };
+			for (const remove of listenerRemovers) remove();
+			throw error;
 		}
+
+		if (polling.status === "active" && options.checkImmediately !== false) void check();
 	}
 
 	function stop(): void {
-		running = false;
-		stopTimer();
-
-		for (const dispose of disposeBrowserListeners) {
-			dispose();
+		if (polling.status !== "stopped") {
+			const { listenerRemovers } = polling;
+			if (polling.status === "active" && polling.timer !== undefined) clearInterval(polling.timer);
+			polling = { status: "stopped" };
+			for (const remove of listenerRemovers) remove();
 		}
-		disposeBrowserListeners.clear();
 
 		if (phase.state.status === "checking") {
 			emit({ state: withoutCheck(phase.state) }, phase.controller);
@@ -447,7 +469,7 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 		check,
 		subscribe,
 		getState: () => phase.state,
-		isRunning: () => running,
+		isRunning: () => polling.status !== "stopped",
 		setOptions(nextOptions) {
 			liveOptions = nextOptions;
 		},
