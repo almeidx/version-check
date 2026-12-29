@@ -3,7 +3,7 @@
  */
 
 import { act, render, renderHook } from "@testing-library/react";
-import { useEffect, useLayoutEffect } from "react";
+import { startTransition, use, useEffect, useLayoutEffect } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { useVersionCheck } from "../src/index.js";
 
@@ -79,6 +79,34 @@ describe("useVersionCheck (react)", () => {
 		window.dispatchEvent(new Event("focus"));
 		await flushChecks();
 		expect(endpoints).toHaveLength(3);
+	});
+
+	test("does not use the options of a render that never commits", async () => {
+		const calls: string[] = [];
+		const pending = new Promise<never>(() => {});
+
+		const { result, rerender, unmount } = renderHook(
+			({ version }: { readonly version: string }) => {
+				const versionCheck = useVersionCheck({
+					currentVersion: "1",
+					intervalMs: 0,
+					checkImmediately: false,
+					fetcher: async () => {
+						calls.push(version);
+						return "1";
+					},
+				});
+				if (version === "suspended") use(pending);
+				return versionCheck;
+			},
+			{ initialProps: { version: "committed" } },
+		);
+
+		await act(async () => startTransition(() => rerender({ version: "suspended" })));
+		await act(() => result.current.check());
+		expect(calls).toEqual(["committed"]);
+
+		unmount();
 	});
 
 	describe.each([

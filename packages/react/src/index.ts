@@ -92,8 +92,8 @@ export function useVersionCheck<TLatest extends VersionPayload = VersionPayload>
 		],
 	);
 
-	// Insertion effects run before every layout and passive effect in the tree, including those of children, whose
-	// effects run before this component's. None of them can see a checker without this render's options.
+	// Insertion effects run before every layout-effect setup, ref attach and passive effect in the tree, so a check()
+	// from any of those, even in a child, uses this render's options.
 	useInsertionEffect(() => {
 		checker.setOptions({ compare, fetch, fetcher, now, requestInit });
 	});
