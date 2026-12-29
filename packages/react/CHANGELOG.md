@@ -2,6 +2,33 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.2.0] - 2026-12-29
+
+- refactor(core): hold the polling lifecycle in one phase (#124)
+- refactor(core): make VersionCheckState a discriminated union (#122)
+- fix(react): configure the checker before any effect can use it (#123)
+- ci: make the release workflows resumable (#121)
+- refactor(vite): hold the build id in a single promise (#120)
+- refactor(release): model the prerelease part of a version as one value (#119)
+- fix(vue): keep state in sync with the checker after stop() (#118)
+- fix(next): do not cache the fallback build id (#117)
+- deps: Lock file maintenance (#116)
+- deps: Update patch/minor dependencies (#115)
+- deps: Lock file maintenance (#114)
+- deps: Update patch/minor dependencies (#113)
+- deps: Update Node.js to v26.15.1 (#112)
+- deps: Lock file maintenance (#111)
+- deps: Update patch/minor dependencies (#109)
+- deps: Update Node.js to v26.15.0 (#110)
+- deps: Lock file maintenance (#108)
+- deps: Update Node.js to v26.14.0 (#107)
+- deps: Update patch/minor dependencies (#106)
+- chore(renovate): run on fridays and tidy config
+- deps: Lock file maintenance (#105)
+- deps: Update patch/minor dependencies (#104)
+- deps: Lock file maintenance (#103)
+- deps: Update patch/minor dependencies (#102)
+
 ## [1.1.0] - 2026-11-18
 
 - deps: Lock file maintenance (#100)
