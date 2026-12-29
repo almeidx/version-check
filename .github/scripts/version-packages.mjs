@@ -1,10 +1,19 @@
 import { readFile, writeFile } from "node:fs/promises";
 
+const bumps = {
+	major: ({ major }) => ({ major: major + 1, minor: 0, patch: 0 }),
+	minor: ({ major, minor }) => ({ major, minor: minor + 1, patch: 0 }),
+	patch: ({ major, minor, patch }) => ({ major, minor, patch: patch + 1 }),
+	prerelease: ({ major, minor, patch, prerelease }, tag) =>
+		prerelease?.tag === tag
+			? { major, minor, patch, prerelease: { tag, number: prerelease.number + 1 } }
+			: { major, minor, patch: patch + 1, prerelease: { tag, number: 0 } },
+};
+
 const bump = process.argv[2];
 const prereleaseTag = process.argv[3] || "alpha";
-const supportedBumps = ["patch", "minor", "major", "prerelease"];
 
-if (!supportedBumps.includes(bump)) {
+if (!Object.hasOwn(bumps, bump)) {
 	console.error("Usage: node .github/scripts/version-packages.mjs <patch|minor|major|prerelease> [prerelease-tag]");
 	process.exit(1);
 }
@@ -19,7 +28,7 @@ const packageJsonPaths = [
 ];
 
 function parseVersion(version) {
-	const match = /^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-(?<preid>[0-9A-Za-z-]+)\.(?<prenumber>\d+))?$/.exec(
+	const match = /^(?<major>\d+)\.(?<minor>\d+)\.(?<patch>\d+)(?:-(?<tag>[0-9A-Za-z-]+)\.(?<number>\d+))?$/.exec(
 		version,
 	);
 
@@ -27,61 +36,23 @@ function parseVersion(version) {
 		throw new Error(`Unsupported version: ${version}`);
 	}
 
+	const { major, minor, patch, tag, number } = match.groups;
+
 	return {
-		major: Number(match.groups.major),
-		minor: Number(match.groups.minor),
-		patch: Number(match.groups.patch),
-		preid: match.groups.preid,
-		prenumber: match.groups.prenumber === undefined ? undefined : Number(match.groups.prenumber),
+		major: Number(major),
+		minor: Number(minor),
+		patch: Number(patch),
+		prerelease: tag === undefined ? undefined : { tag, number: Number(number) },
 	};
 }
 
-function formatVersion(version) {
-	const base = `${version.major}.${version.minor}.${version.patch}`;
-	if (version.preid === undefined) return base;
-	return `${base}-${version.preid}.${version.prenumber ?? 0}`;
-}
-
-function bumpVersion(currentVersion) {
-	const current = parseVersion(currentVersion);
-
-	if (bump === "major") {
-		return formatVersion({ major: current.major + 1, minor: 0, patch: 0 });
-	}
-
-	if (bump === "minor") {
-		return formatVersion({ major: current.major, minor: current.minor + 1, patch: 0 });
-	}
-
-	if (bump === "patch") {
-		return formatVersion({
-			major: current.major,
-			minor: current.minor,
-			patch: current.patch + 1,
-		});
-	}
-
-	if (current.preid === prereleaseTag && current.prenumber !== undefined) {
-		return formatVersion({
-			major: current.major,
-			minor: current.minor,
-			patch: current.patch,
-			preid: prereleaseTag,
-			prenumber: current.prenumber + 1,
-		});
-	}
-
-	return formatVersion({
-		major: current.major,
-		minor: current.minor,
-		patch: current.patch + 1,
-		preid: prereleaseTag,
-		prenumber: 0,
-	});
+function formatVersion({ major, minor, patch, prerelease }) {
+	const base = `${major}.${minor}.${patch}`;
+	return prerelease === undefined ? base : `${base}-${prerelease.tag}.${prerelease.number}`;
 }
 
 const rootPackageJson = JSON.parse(await readFile("packages/core/package.json", "utf8"));
-const nextVersion = bumpVersion(rootPackageJson.version);
+const nextVersion = formatVersion(bumps[bump](parseVersion(rootPackageJson.version), prereleaseTag));
 
 for (const packageJsonPath of packageJsonPaths) {
 	const packageJson = JSON.parse(await readFile(packageJsonPath, "utf8"));
