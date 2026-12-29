@@ -311,14 +311,14 @@ describe("createVersionChecker", () => {
 		const latestFetch = new Promise<string>((resolve) => {
 			resolveLatest = resolve;
 		});
-		let call = 0;
+		const signals: AbortSignal[] = [];
 		const checker = createVersionChecker({
 			currentVersion: "1",
 			checkImmediately: false,
 			intervalMs: 0,
-			fetcher: () => {
-				call += 1;
-				return call === 1 ? Promise.resolve("1") : latestFetch;
+			fetcher: ({ signal }) => {
+				signals.push(signal);
+				return signals.length === 1 ? Promise.resolve("1") : latestFetch;
 			},
 		});
 
@@ -327,6 +327,8 @@ describe("createVersionChecker", () => {
 
 		const superseded = checker.check();
 		const latest = checker.check();
+
+		expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
 
 		await superseded;
 		await flushMicrotasks();
@@ -365,6 +367,29 @@ describe("createVersionChecker", () => {
 		resolveNewer("3");
 		await newer;
 		expect(checker.getState()).toMatchObject({ status: "update-available", latestVersion: "3" });
+	});
+
+	test("a check superseded from inside now does not settle over the newer check", async () => {
+		const versions = ["2", "3"];
+		let clock = 0;
+		let newer: Promise<unknown> | undefined;
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			fetcher: async () => versions.shift() ?? "unexpected",
+			now: () => {
+				clock += 1;
+				// The first call stamps the start of the check, the second its result.
+				if (clock === 2) newer = checker.check();
+				return clock;
+			},
+		});
+		const latestVersions: unknown[] = [];
+		checker.subscribe((state) => latestVersions.push(state.latestVersion));
+
+		await checker.check();
+		await newer;
+
+		expect(latestVersions).toEqual([undefined, undefined, "3"]);
 	});
 
 	test("a check stopped from inside compare does not settle after stop()", async () => {
@@ -411,6 +436,20 @@ describe("createVersionChecker", () => {
 
 		expect(checker.getState()).toMatchObject({ status: "idle", updateAvailable: false });
 		expect(statuses).toEqual(["checking", "idle"]);
+	});
+
+	test("stop() during a check restores the previous result", async () => {
+		const checker = createVersionChecker({
+			currentVersion: "1",
+			fetcher: async () => "2",
+		});
+		await checker.check();
+
+		const stopped = checker.check();
+		checker.stop();
+		await stopped;
+
+		expect(checker.getState()).toMatchObject({ status: "update-available", latestVersion: "2", updateAvailable: true });
 	});
 
 	test("throttles lifecycle checks by default", async () => {

@@ -294,8 +294,10 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 		return (liveOptions.now ?? Date.now)();
 	}
 
-	function emit(nextPhase: CheckPhase<TLatest>): void {
+	function emit(nextPhase: CheckPhase<TLatest>, replaced?: AbortController): void {
 		phase = nextPhase;
+		// Abort listeners may call back into the checker, so they must already see the new phase.
+		replaced?.abort();
 
 		for (const listener of listeners) {
 			// Runs inside check()'s try: a throwing subscriber must neither stop delivery nor fail the check.
@@ -308,11 +310,9 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 	}
 
 	async function check(): Promise<VersionCheckState<TLatest>> {
-		phase.controller?.abort();
-
 		const controller = new AbortController();
 		lastCheckStartedAt = now();
-		emit({ state: { ...phase.state, status: "checking", error: undefined }, controller });
+		emit({ state: { ...phase.state, status: "checking", error: undefined }, controller }, phase.controller);
 
 		try {
 			const { fetch, fetcher = fetchJsonVersion<TLatest>, requestInit } = liveOptions;
@@ -327,10 +327,12 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 
 			const updateAvailable = isUpdateAvailable(options.currentVersion, latestVersion, liveOptions.compare);
 
-			// A custom compare may have called check() or stop().
+			const lastCheckedAt = now();
+
+			// A custom compare or now may have called check() or stop().
 			if (phase.controller !== controller) return phase.state;
 
-			const checked = { currentVersion: phase.state.currentVersion, latestVersion, lastCheckedAt: now() };
+			const checked = { ...phase.state, latestVersion, error: undefined, lastCheckedAt };
 			emit({
 				state: updateAvailable
 					? { ...checked, status: "update-available", updateAvailable }
@@ -339,7 +341,10 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 		} catch (error) {
 			if (phase.controller !== controller) return phase.state;
 
-			emit({ state: { ...phase.state, status: "error", error, lastCheckedAt: now() } });
+			const lastCheckedAt = now();
+			if (phase.controller !== controller) return phase.state;
+
+			emit({ state: { ...phase.state, status: "error", error, lastCheckedAt } });
 		}
 
 		return phase.state;
@@ -424,10 +429,8 @@ export function createVersionChecker<TLatest extends VersionPayload = VersionPay
 		}
 		disposeBrowserListeners.clear();
 
-		phase.controller?.abort();
-
 		if (phase.state.status === "checking") {
-			emit({ state: withoutCheck(phase.state) });
+			emit({ state: withoutCheck(phase.state) }, phase.controller);
 		}
 	}
 
