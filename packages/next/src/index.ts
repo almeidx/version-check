@@ -22,13 +22,14 @@ export type GetNextBuildIdOptions = {
 	 */
 	readonly buildIdFile?: string | undefined;
 	/**
-	 * Value returned when the build id file cannot be read (e.g. during development).
+	 * Value returned when the build id file cannot be read (e.g. during development). Never cached:
+	 * the next call tries the file again.
 	 *
 	 * @defaultValue `"dev"`
 	 */
 	readonly fallback?: string | undefined;
 	/**
-	 * Cache the resolved build id per file path for the lifetime of the process.
+	 * Cache the build id read from the file, per file path, for the lifetime of the process.
 	 *
 	 * @defaultValue `true`
 	 */
@@ -67,7 +68,7 @@ export async function getNextBuildId(options: GetNextBuildIdOptions = {}): Promi
 	try {
 		buildId = (await readFile(filePath, "utf8")).trim();
 	} catch {
-		buildId = options.fallback ?? "dev";
+		return options.fallback ?? "dev";
 	}
 
 	if (cache) {
