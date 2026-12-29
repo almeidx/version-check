@@ -2,8 +2,9 @@
  * @vitest-environment happy-dom
  */
 
-import { act, renderHook } from "@testing-library/react";
-import { describe, expect, test } from "vitest";
+import { act, render, renderHook } from "@testing-library/react";
+import { useEffect, useLayoutEffect } from "react";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { useVersionCheck } from "../src/index.js";
 
 async function flushChecks(): Promise<void> {
@@ -78,5 +79,79 @@ describe("useVersionCheck (react)", () => {
 		window.dispatchEvent(new Event("focus"));
 		await flushChecks();
 		expect(endpoints).toHaveLength(3);
+	});
+
+	describe.each([
+		["useLayoutEffect", useLayoutEffect],
+		["useEffect", useEffect],
+	])("check() called from a child's %s", (_name, useChildEffect) => {
+		interface Props {
+			readonly fetcherName: string;
+			readonly endpoint: string;
+		}
+
+		const calls: string[] = [];
+
+		function Child({ check, fetcherName }: { readonly check: () => Promise<unknown>; readonly fetcherName: string }) {
+			useChildEffect(() => {
+				void check();
+			}, [check, fetcherName]);
+			return null;
+		}
+
+		function Parent({ fetcherName, endpoint }: Props) {
+			const { check } = useVersionCheck({
+				currentVersion: "1",
+				endpoint,
+				intervalMs: 0,
+				checkImmediately: false,
+				fetcher: async (context) => {
+					calls.push(`${fetcherName} ${String(context.endpoint)}`);
+					return "1";
+				},
+			});
+			return <Child check={check} fetcherName={fetcherName} />;
+		}
+
+		async function callsAfter(...renders: readonly [Props, ...Props[]]): Promise<readonly string[]> {
+			vi.stubGlobal("fetch", async (input: string) => {
+				calls.push(`global fetch ${input}`);
+				return Response.json("1");
+			});
+
+			const [first, ...rest] = renders;
+			calls.length = 0;
+			const { rerender, unmount } = render(<Parent {...first} />);
+			await flushChecks();
+
+			for (const props of rest) {
+				calls.length = 0;
+				rerender(<Parent {...props} />);
+				await flushChecks();
+			}
+
+			unmount();
+			return calls;
+		}
+
+		afterEach(() => {
+			vi.unstubAllGlobals();
+		});
+
+		test("uses the caller's fetcher on first mount", async () => {
+			await expect(callsAfter({ fetcherName: "first", endpoint: "/a.json" })).resolves.toEqual(["first /a.json"]);
+		});
+
+		test("uses the new fetcher after a rerender that replaces it", async () => {
+			await expect(
+				callsAfter({ fetcherName: "first", endpoint: "/a.json" }, { fetcherName: "second", endpoint: "/a.json" }),
+			).resolves.toEqual(["second /a.json"]);
+		});
+
+		test("uses the caller's fetcher after a lifecycle option recreates the checker", async () => {
+			await expect(
+				callsAfter({ fetcherName: "first", endpoint: "/a.json" }, { fetcherName: "first", endpoint: "/b.json" }),
+			).resolves.toEqual(["first /b.json"]);
+		});
 	});
 });
